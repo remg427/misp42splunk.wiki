@@ -5,7 +5,7 @@ This app is designed to run on Splunk Search Head(s). It works on both Splunk En
 *  Install the app on your Splunk Search Head(s): "Manage Apps" -> "Install app from file" and restart Splunk server
 
 ## Initial configuration
-*  Launch the app (Manage Apps > misp42 > launch app) and go to Configuration tab to create at least one instance for example "misp".`
+*  Launch the app (Manage Apps > MISP42 > launch app) and go to Configuration tab to create at least one instance for example "misp".`
 <img width="971" alt="MISP42 > Configuration > Add" src="https://github.com/user-attachments/assets/9ad86230-6e47-4c57-a484-9846df82361b">
 
 *  Click on "Add" and fill in the form
