@@ -12,3 +12,7 @@ All results are written to a summary index.
 
 # Preparation
 
+## MISP42
+
+First you need to install and configure MISP42 as explained here [Quick Start](./Quick-start)
+
