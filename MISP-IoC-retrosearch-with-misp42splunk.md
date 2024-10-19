@@ -12,7 +12,136 @@ All results are written to a summary index.
 
 # Preparation
 
-## MISP42
+## Apps and TAs from [splunkbase](https://splunkbase.splunk.com/)
+
+### [MISP42]()
 
 First you need to install and configure MISP42 as explained here [Quick Start](./Quick-start)
+
+### Other apps & TAs
+
+#### [URL Toolbox](https://splunkbase.splunk.com/app/2734)
+
+UTBox is a set of building blocks for Splunk specially created for URL manipulation.
+
+UTBox has been created to be modular, easy to use and easy to deploy in any Splunk environments. It only needs to be deployed on Splunk Search Heads and the bundles will automatically be sent to your Splunk Indexers.
+
+One of the core feature of UTBox is to correctly parse URLs and complicated TLDs (Top Level Domain) using the Mozilla Suffix List. Other functions like shannon entropy, counting, suites, meaning ratio, bayesian analysis, etc, are also available.
+
+## Splunk objects 
+
+The framework uses lookups, macros, a summary index to keep track of findings and some dashboards to review them.
+
+### Lookups
+
+**LT_100_HUNT_RETRO_STEP_1_MISP_IOC_to_search.csv**  
+
+Create an empty lookup table (CSV)
+```
+| makeresults
+| outputlookup HUNT_LT_100_STEP_1_MISP_IOC_to_search.csv
+
+```
+And then create a lookup definition **HUNT_LD_100_MISP_IOC_to_retrosearch** pointing to it.
+
+### Collecting findings in a dedicated index
+
+The scheduled searches writes the attributes pulled in Step 1 and later used to search for matches in Step 2 and Step 3 to provide a trail for each step. 
+Moreover, the findinds on Step 2 and Step 3 are written to allow further processinfg and review via the dashboards.
+
+**Create** an index `misp_hunt_findings` (or any index name of your choice if you adjust the saved searches and dashboards)
+
+# Step 1 - Pull attributes from MISP
+
+The following scheduled search pulls from the specified MISP instance the attributes of MISP events that have been modified **in the last 25h**. Only attributes created in the last 3d are kept.
+
+**HUNT_101_STEP-1_retrieve_IOC_from_MISP**
+
+```
+| mispgetevent misp_instance=misp timestamp=25h limit=1000 warning_list=t not_tags="SOC_DISCARD_EVENT" ```retrieve IOC from sharing misp```
+| table * 
+| eventstats values(misp_event_uuid) as eventid
+| eval misp_instance="misp", limit=1000, page=0, pipesplit="true", expand_object="true", attribute_limit=0, enforceWarninglist="true", includeEventTags="true" 
+| eval type=split("domain,domain|ip,hostname,hostname|port,ip-dst,ip-dst|port,ip-src,ip-src|port,uri,url,user-agent,sha256,md5,email-src,email,subject",",") ,
+    timestamp="3d" 
+| tojson eventid enforceWarninglist includeEventTags, limit, timestamp, type output_field=misp_http_body 
+| mispfetch misp_restsearch=attributes not_tags="SOC_DISCARD_EVENT" keep_galaxy=true 
+| eval misp_description="https://"+host+"/events/view/"+misp_event_uuid, misp_tag=mvjoin(misp_tag,"▲") ```compute additional fields```
+| fields - _raw, host, attribute_limit, eventid, expand_object, getioc, keep_galaxy, last, limit, misp_http_body, misp_org_*, misp_output_mode, misp_restsearch, not_tags, only_to_ids, page, pipesplit, tags, enforceWarninglist
+| eventstats values(misp_orgc_name) as misp_orgc_name values(misp_orgc_uuid) as misp_orgc_uuid by misp_orgc_id 
+| search misp_domain="*" OR misp_hostname="*" OR misp_ip="*" OR misp_ip_dst="*" OR misp_ip_src="*" OR misp_domain_p_ip="*" 
+    OR misp_uri="*" OR misp_url="*" OR misp_user_agent="*" 
+    OR misp_md5="*" OR misp_sha256="*" 
+    OR misp_email_src="*" OR misp_email="*" OR misp_subject="*" ```remove results with null values``` 
+| foreach misp_domain, misp_hostname, misp_ip, misp_ip_dst, misp_ip_src, misp_uri, misp_url, misp_user_agent, misp_md5, misp_sha256, misp_email_src, misp_email, misp_subject 
+    [| eval <<FIELD>>=lower('<<FIELD>>')] 
+| eval misp_user_agent_length = len(misp_user_agent) ```add time field and user agent length``` 
+| eval misp_url=mvappend(misp_url,misp_uri), misp_url=coalesce(misp_url,"null_url_or_uri_value") ```keep only one value in misp_url otherwise store dummy value``` 
+| mvexpand misp_url ```Expands the values of a multivalue field into separate events```
+| eval misp_url = if(misp_url="null_url_or_uri_value" OR match(misp_url,"\|"), null(), lower(misp_url)) ```lowercase url or store null value if dummy value was present``` 
+| eval misp_url=replace(misp_url,"\\\\", "\\\\\\\\") 
+| rex mode=sed field=misp_url "s/[\[\]\(\)\{\}\"\']//g" 
+| eval misp_domain=mvappend(misp_domain,misp_hostname,additional_URL_domain,additional_URI_domain), misp_domain=coalesce(misp_domain,"null_domain_or_hostname") ```Same kind of processing for domain value``` 
+| mvexpand misp_domain ```Expands the values of a multivalue field into separate events``` 
+| rex mode=sed field=misp_domain "s/[\[\]\(\)\{\}\"\']//g" ```regex expression to eliminate the following characters ( ) 
+    [ ] { } from misp entries ``` 
+| eval misp_ip_dst=mvappend(misp_ip,misp_ip_dst,if(`soc_macro_is_ip(misp_domain)`,misp_domain,null())), misp_ip_dst=coalesce(misp_ip_dst,"null_ip") ```ìf misp_domain is an ip will make a multivalue of misp_ip_dst``` 
+| mvexpand misp_ip_dst ```Expands the values of a multivalue field into separate events``` 
+| rex mode=sed field=misp_ip_dst "s/[\[\]\(\)\{\}\"\']//g" 
+| eval misp_ip_dst=case(
+    match(misp_ip_dst,"(0\.0\.0\.0|127\.\d+\.\d+\.1)"),null(),
+    cidrmatch("10.0.0.0/8", misp_ip_dst) OR cidrmatch("172.16.0.0/12", misp_ip_dst) OR cidrmatch("192.168.0.0/16", misp_ip_dst), null(),
+    `soc_macro_is_ip(misp_ip_dst)`, misp_ip_dst,
+    1==1,null()) ```clean misp_dst_ip if not an IP or default route or localhost``` 
+| eval misp_ip_src=coalesce(misp_ip_src,"null_ip") ```put dummy value for field misp_ip_src if it is null ``` 
+| mvexpand misp_ip_src ```Expands the values of a multivalue field into separate events``` 
+| rex mode=sed field=misp_ip_src "s/[\[\]\(\)\{\}\"\']//g" 
+| eval misp_ip_src=case(
+    match(misp_ip_src,"(0\.0\.0\.0|127\.\d+\.\d+\.1)"), null(),
+    cidrmatch("10.0.0.0/8", misp_ip_src) OR cidrmatch("172.16.0.0/12", misp_ip_src) OR cidrmatch("192.168.0.0/16", misp_ip_src), null(),
+    `soc_macro_is_ip(misp_ip_src)`, misp_ip_src,
+    1==1,null()) ```clean misp_src_ip if not an IP or default route or localhost``` 
+| eval misp_domain=case(
+    misp_domain=="null_domain_or_hostname", null(),
+    match(misp_domain,"\.europa\.eu$"), null(),
+    `soc_macro_is_ip(misp_domain)`,null(),
+    match(misp_domain,"^(DELETE|GET|POST|PUT|HEAD|CONNECT)$"), null(),
+    `soc_macro_is_fqdn(misp_domain)`,misp_domain,
+    1==1, null() ) ```store lowercase of domain if valid otherwise store null value``` 
+| rex mode=sed field=misp_md5 "s/[\[\]\(\)\{\}\"\']//g" 
+| rex mode=sed field=misp_sha256 "s/[\[\]\(\)\{\}\"\']//g" 
+| rex mode=sed field=misp_email_src "s/[\[\]\(\)\{\}\"\']//g" 
+| rex mode=sed field=misp_email "s/[\[\]\(\)\{\}\"\']//g" 
+| eval misp_organisation_name = misp_orgc_name 
+| rename _time as misp_time 
+| eval _time=now() 
+| eval misp_value=mvappend(misp_domain, misp_ip_dst, misp_ip_src, misp_url, misp_user_agent, misp_md5, misp_sha256, misp_email_src, misp_email, misp_subject) 
+| mvexpand misp_value 
+| where isnotnull(misp_value) AND len(misp_value) > 1 
+| collect testmode=false index=misp_hunt_findings source="HUNT_101_HUNT_RETRO_LOOKUPGEN_MISP" 
+| eval misp_value = if(isnull(already_searched_misp_event_uuid), misp_value, null())
+| fillnull value="" misp_domain, misp_ip_dst, misp_ip_src, misp_url, misp_user_agent, misp_md5, misp_sha256 misp_email_src, misp_email, misp_subject 
+| eval misp_first_seen = round(if(match(misp_first_seen,"^\d+$"), max(misp_first_seen - 86000*10, relative_time(now(),"-180d")), relative_time(now(),"-180d"))) 
+| eval misp_last_seen = round(if(match(misp_last_seen,"^\d+$"), min(misp_last_seen + 86000*10, now()), now())) 
+| fields _time, misp_instance, misp_type, misp_value,
+    misp_domain, misp_rank, misp_ip_dst, misp_ip_src, 
+    misp_url, misp_user_agent, misp_user_agent_length,
+    misp_md5, misp_sha256,
+    misp_email_src, misp_email, misp_subject,
+    misp_description, misp_event_uuid, misp_timestamp, misp_tag, 
+    misp_event_info, misp_comment,
+    misp_attribute_uuid, misp_first_seen, misp_last_seen
+    misp_orgc_id, misp_orgc_name, misp_orgc_uuid 
+| stats first(*) as * 
+    min(misp_first_seen) as misp_first_seen 
+    max(misp_last_seen) as misp_last_seen 
+    by misp_value 
+| outputlookup override_if_empty=true HUNT_LD_100_MISP_IOC_to_retrosearch
+```
+
+
+
+
+
+
 
