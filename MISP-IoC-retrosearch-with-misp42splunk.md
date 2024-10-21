@@ -195,12 +195,99 @@ When the logs are huge, it might be interesting to use a `| tstats` search that 
 | collect testmode=false index=misp_hunt_findings source="HUNT_201_CATCH_ALL_IP_index_sourcetype_time" 
 | stats sum(count) as total_match count
 ```
+The key point is on this line (see [Behind the Magnifying Glass: How Search Works](https://conf.splunk.com/files/2016/slides/behind-the-magnifying-glass-how-search-works.pdf)
+```
+| eval search = "TERM(" + ip + ") OR TERM(" + ip + "/32) OR TERM(src=" + ip + ") OR TERM(dst=" + ip + ") OR TERM(" + ip + ":*)" 
+```
+- `TERM(1.2.3.4)` works well when an IP address is delimited by **major** breakers (space, quotes) for example for JSON log records.
+- `TERM(1.2.3.4/32)` works on some AWS logs having a /32 added.
+- `TERM(src=1.2.3.4)` or `TERM(ds=1.2.3.4)`
+- `TERM(1.2.3.4:*)` when port is following an IP with : as separator
 
 # Step 3 - Get matching logs
 
 ## Step 3.1 - From Step 2 findings, search for matching logs
 
+In this step, we use a template SPL that is going to be called by a schedule search passing the parameters. This is a technique to write only once the complex SPL and use it as a function.
+
+### Step 3 - template
+
+**HUNT_301_RETRO_TEMPLATE_hits_on_ip-dst**
+```
+sourcetype="$alert_sourcetype$"
+    [| tstats count where index="$alert_index$" sourcetype="$alert_sourcetype$" by index sourcetype 
+    | fields - count 
+    | format 
+    | fields search] 
+    [| makeresults 
+    | eval index="main", sourcetype="stash" 
+    | fields - _time 
+    | inputlookup append=t HUNT_LD_201_RETRO_catch_ip where index="$alert_index$" AND sourcetype="$alert_sourcetype$" 
+    | fields index, sourcetype, _time 
+    | stats min(_time) as et, max(_time) as lt 
+    | eval lt=if(et == lt, lt+1, lt) 
+    | eval et = "earliest=" + if(isnull(et), now()-1, et)
+    | eval lt = "latest=" + if(isnull(lt), now(), lt)
+    | eval search= et + " " + lt 
+    | fields search] 
+    [| makeresults 
+    | eval index="$alert_index$", sourcetype="$alert_sourcetype$" 
+    | eval protection_ip="nothing_to_search_in_logs", protection_misp_event_uuid="protection_mechanism" ```store dummy value for safety mechanism in case lookup below failed to be generated``` 
+    | inputlookup append=t HUNT_LD_100_MISP_IOC_to_retrosearch ```add content of input lookup to current result``` 
+    | eval misp_ip_dst=mvappend(misp_ip,misp_ip_dst,protection_ip), misp_event_uuid=coalesce(misp_event_uuid,protection_misp_event_uuid) 
+    | mvexpand misp_ip_dst
+    | where `soc_macro_is_ip(misp_ip_dst)` OR misp_ip_dst=="nothing_to_search_in_logs" 
+    | stats values(*) as * by misp_ip_dst, misp_event_uuid 
+    | eval _time=now() 
+    | collect testmode=false index=misp_hunt_findings source="HUNT_301_RETRO_TEMPLATE_hits_on_ip-dst_used_as_IOC" 
+    | rename misp_ip_dst as ip 
+    | eval search = "TERM(" + ip + ") OR TERM(" + ip + "/32)"  
+    | stats values(search) as search 
+    | eval search = "(" + mvjoin(search, " OR ") + ")"] 
+| fillnull value="not_found" src, src_ip, dest, dest_ip, user, site, status, action 
+| fillnull value="not_found" $dest_field$ 
+| stats count as total_hit, latest(_raw) as raw_event,
+    min(_time) as first_hit , max(_time) as last_hit 
+    by index, sourcetype, src, src_ip, dest, dest_ip, user, site, status, action, $dest_field$ 
+| eval by_clause_md5=md5(index + sourcetype + src + src_ip + dest + dest_ip + user + site + status + action + $dest_field$) 
+| where src!="not_found" OR src_ip!="not_found" OR dest!="not_found" OR dest_ip!="not_found" OR user!="not_found" OR site!="not_found" OR status!="not_found" OR action!="not_found" OR $dest_field$!="not_found" 
+| sort 0 - index, sourcetype, src, src_ip, dest, dest_ip, user, site, $dest_field$ last_hit 
+| eventstats count as idx_st_hits by index, sourcetype, src, src_ip, dest, dest_ip, user, site, $dest_field$ 
+| streamstats count as rc by index, sourcetype, src, src_ip, dest, dest_ip, user, site, $dest_field$ reset_on_change=true 
+| where rc <= 50 
+| foreach src, src_ip, dest, dest_ip, user, site, status, action, $dest_field$ 
+    [ eval <<FIELD>>=if(<<FIELD>>!="not_found",<<FIELD>>,null()) ] 
+| lookup HUNT_LD_100_MISP_IOC_to_retrosearch misp_ip_dst as $dest_field$ OUTPUT 
+| lookup HUNT_LD_100_MISP_IOC_to_retrosearch misp_ip_dst as dest OUTPUTNEW 
+| lookup HUNT_LD_100_MISP_IOC_to_retrosearch misp_ip_dst as dest_ip OUTPUTNEW 
+    ```| where isnotnull(misp_event_uuid) ```
+| foreach misp_*
+    [| eval <<FIELD>>=mvdedup('<<FIELD>>')]
+| eval misp_ioc_freshness=last_hit - misp_timestamp 
+| eval misp_ioc_freshness=tostring(misp_ioc_freshness, "duration") 
+| eval _time=now() 
+| collect testmode=false index=misp_hunt_findings source="HUNT_301_HUNT_RETRO_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
+```
+
+### Step 3 - Use template for a tuple
+
+Now you have to create saved searches that are going to use the template
+
+**HUNT_339_RETRO_COLLECT_PROXY_SEC_DEST_IP**
+
+```
+| savedsearch HUNT_301_RETRO_TEMPLATE_hits_on_ip-dst
+    alert_index="global_bluecoat_proxy_sec"
+    alert_sourcetype="bluecoat:proxysg:psec:syslog"
+    dest_field="r_ip"
+```
+The timerange needs to be defined on this saved search - not on the template itself. Likewise, scheduling is done on this saved search.
+
 ## Step 3.2 - Direct search on maching logs for a specific index based on Step 1
+
+****
+
+
 
 
 
