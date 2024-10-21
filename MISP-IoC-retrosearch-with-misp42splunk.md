@@ -68,7 +68,9 @@ and then create a lookup definition **HUNT_LD_201_RETRO_catch_ip** pointing to t
 The scheduled searches writes the attributes pulled in Step 1 and later used to search for matches in Step 2 and Step 3 to provide a trail for each step. 
 Moreover, the findinds on Step 2 and Step 3 are written to allow further processinfg and review via the dashboards.
 
-**Create** an index `misp_hunt_findings` (or any index name of your choice if you adjust the saved searches and dashboards).
+**Create** an index `misp_hunt_findings` (or any index name of your choice if you adjust the saved searches and dashboards).  
+
+The source strings need to be built in consistent way by step and type of IoCs in order to build dashboards which provides overview and details on the matching IoCs.  
 
 # Step 1 - Pull attributes from MISP
 
@@ -266,7 +268,7 @@ sourcetype="$alert_sourcetype$"
 | eval misp_ioc_freshness=last_hit - misp_timestamp 
 | eval misp_ioc_freshness=tostring(misp_ioc_freshness, "duration") 
 | eval _time=now() 
-| collect testmode=false index=misp_hunt_findings source="HUNT_301_HUNT_RETRO_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
+| collect testmode=false index=misp_hunt_findings source="HUNT_301_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
 ```
 
 ### Step 3 - Use template for a tuple
@@ -285,7 +287,47 @@ The timerange needs to be defined on this saved search - not on the template its
 
 ## Step 3.2 - Direct search on maching logs for a specific index based on Step 1
 
-****
+Sometimes the logs are specific enough and interesting like proxy logs. The log format may be also specific and cannot searched well using `tstats` and `TERM()`. An alternative is to build a specific search that will use the IoC from Step 1 to retrieve directly the detailed findings. 
+
+**HUNT_302_HUNT_DIRECT_COLLECT_PROXY_DST_IP**
+
+```
+index=proxy AND sourcetype=access earliest=-180d
+    [| makeresults 
+    | eval index=proxy, sourcetype=access 
+    | eval protection_ip="nothing_to_search_in_logs", protection_misp_event_uuid="protection_mechanism" ```store dummy value for safety mechanism in case lookup below failed to be generated``` 
+    | inputlookup append=t HUNT_LD_100_MISP_IOC_to_retrosearch ```add content of input lookup to current result``` 
+    | eval misp_ip_dst=mvappend(misp_ip_dst,protection_ip), misp_event_uuid=coalesce(misp_event_uuid,protection_misp_event_uuid) 
+    | mvexpand misp_ip_dst
+    | where `soc_macro_is_ip(misp_ip_dst)` OR misp_ip_dst=="nothing_to_search_in_logs" 
+    | stats values(*) as * by misp_ip_dst, misp_event_uuid 
+    | eval _time=now() 
+    | collect testmode=false index=misp_hunt_findings source="HUNT_301_RETRO_TEMPLATE_hits_on_ip-dst_used_as_IOC" 
+    | eval search = "TERM(r_ip=" + misp_ip_dst + ")" 
+    | stats values(search) as search 
+    | eval search = "(" + mvjoin(search, " OR ") + ")"] 
+| fillnull value="not_found" src, src_ip, dest, dest_ip, user, site, status, action 
+| stats count as total_hit, latest(_raw) as raw_event,
+    min(_time) as first_hit , max(_time) as last_hit 
+    by index, sourcetype, src, src_ip, dest, dest_ip, user, site, status, action
+| eval by_clause_md5=md5(index +  sourcetype + src + src_ip + dest + dest_ip + user + site + status + action) 
+| where src!="not_found" OR src_ip!="not_found" OR dest!="not_found" OR dest_ip!="not_found" OR user!="not_found" OR site!="not_found" OR status!="not_found" OR action!="not_found"
+| sort 0 - index, sourcetype, src, src_ip, dest, dest_ip, user, site, last_hit
+| eventstats count as idx_st_hits by index, sourcetype, src, src_ip, dest, dest_ip, user, site
+| streamstats count as rc by index, sourcetype, src, src_ip, dest, dest_ip, user, site reset_on_change=true 
+| where rc <= 50
+| foreach src, src_ip, dest, dest_ip, user, site, status, action
+    [ eval <<FIELD>>=if(<<FIELD>>!="not_found",<<FIELD>>,null()) ] 
+| lookup HUNT_LD_100_MISP_IOC_to_retrosearch misp_ip_dst as dest_ip OUTPUT
+| eval misp_first_seen=min(misp_first_seen), misp_last_seen=max(misp_last_seen) 
+| where isnotnull(misp_event_uuid) AND ( first_hit >= misp_first_seen OR isnull(misp_first_seen) ) AND ( last_hit <= misp_last_seen OR isnull(misp_last_seen) ) 
+| foreach misp_* 
+    [| eval <<FIELD>>=mvdedup('<<FIELD>>')] 
+| eval misp_ioc_freshness = last_hit - misp_timestamp, misp_ioc_freshness=tostring(misp_ioc_freshness, "duration"), 
+    misp_retro_confidence=if( isnotnull(misp_first_seen) AND isnotnull(misp_last_seen), "CATCH:Retrosearch:Confidence:High", "CATCH:Retrosearch:Confidence:Medium") 
+| eval _time=now() 
+| collect testmode=false index=misp_hunt_findings source="HUNT_301_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
+```
 
 
 
