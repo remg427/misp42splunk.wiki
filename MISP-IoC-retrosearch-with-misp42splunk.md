@@ -157,6 +157,50 @@ The following scheduled search pulls from the specified MISP instance the attrib
     by misp_value 
 | outputlookup override_if_empty=true HUNT_LD_100_MISP_IOC_to_retrosearch
 ```
+# Step 2 - Fast retrosearch on TSIDX files
+
+When the logs are huge, it might be interesting to use a `| tstats` search that is going to inspect only the TSIDX files on Splunk (not checking on the raw logs in the buckets. The splunk command [tstats](https://docs.splunk.com/Documentation/SplunkCloud/latest/SearchReference/Tstats) works only with index-time fields including the metadata index, sourcetype, source, host, _time.  
+
+**TERM()** [TERM](https://docs.splunk.com/Documentation/Splunk/latest/Search/UseCASEandTERMtomatchphrases) is a directive that instructs Splunk SPL to look only on the TSIDX index files. This is very efficient provided you know the format of strings that are indexed into those TSIDX files (you may use `walklex` to have a view on the terms) 
+
+**HUNT_201_STEP-2_CATCH_ALL_MATCHING_IPs**
+
+```
+| tstats count 
+    min(_time) as et, max(_time) as lt
+    where earliest=-180d 
+    index=* NOT TERM(nothing_to_search_in_logs) 
+    NOT index=notable NOT index="threat_activity" NOT sourcetype="stash" 
+    [| makeresults 
+    | eval protection_ip="nothing_to_search_in_logs", protection_misp_event_uuid="protection_mechanism" 
+    | inputlookup append=t HUNT_LD_100_MISP_IOC_to_retrosearch 
+    | search misp_ip_dst="*" OR misp_ip_src="*" OR protection_ip="nothing_to_search_in_logs" 
+    | eval ip=mvappend(misp_ip_dst,misp_ip_src,protection_ip), misp_event_uuid=coalesce(misp_event_uuid,protection_misp_event_uuid) 
+    | mvexpand ip 
+    | where (`soc_macro_is_ip(ip)` OR ip=="nothing_to_search_in_logs") 
+    | stats values(*) as * by ip, misp_event_uuid 
+    | eval _time=now() 
+    | collect testmode=false index=misp_hunt_findings source="HUNT_201_CATCH_ALL_IP_used_as_IOC" 
+    | eval search = "TERM(" + ip + ") OR TERM(" + ip + "/32) OR TERM(src=" + ip + ") OR TERM(dst=" + ip + ") OR TERM(" + ip + ":*)" 
+    | stats values(search) as search 
+    | eval search="(" + mvjoin(search," OR ") + ")"]
+    by index, sourcetype, _time span=1d 
+| eval time=mvappend(et,lt), time=mvdedup(time) 
+| mvexpand time 
+| rename time as _time 
+| eval ctime=now() 
+| outputlookup override_if_empty=true HUNT_LD_201_RETRO_catch_ip 
+| eval timestamp = _time 
+| eval _time=now() 
+| collect testmode=false index=misp_hunt_findings source="HUNT_201_CATCH_ALL_IP_index_sourcetype_time" 
+| stats sum(count) as total_match count
+```
+
+# Step 3 - Get matching logs
+
+## Step 3.1 - From Step 2 findings, search for matching logs
+
+## Step 3.2 - Direct search on maching logs for a specific index based on Step 1
 
 
 
