@@ -1,4 +1,3 @@
-# How to pull MISP data on Splunk
 With MISP42 you can collect **very** easily collect MISP events or attributes on Splunk, following the 2 steps
 
 ## Step 1 pull MISP data
