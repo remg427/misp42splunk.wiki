@@ -42,14 +42,33 @@ Create an empty lookup table (CSV)
 | outputlookup HUNT_LT_100_STEP_1_MISP_IOC_to_search.csv
 
 ```
-And then create a lookup definition **HUNT_LD_100_MISP_IOC_to_retrosearch** pointing to it.
+And then create a lookup definition **HUNT_LD_100_MISP_IOC_to_retrosearch** pointing to it.  
+
+**HUNT_KV_201_RETRO_catch_ip**  
+Create a KV store with the following fields.
+```
+field._time = time
+field.count = number
+field.ctime = time
+field.index = string
+field.sourcetype = string
+```
+You could use Splunk App for Lookup File Editing:  
+
+![image](https://github.com/user-attachments/assets/dcc99aa1-a377-42fc-9367-a4bb5385b1fd)
+
+and then create a lookup definition **HUNT_LD_201_RETRO_catch_ip** pointing to the KV store HUNT_KV_201_RETRO_catch_ip.  
+
+![image](https://github.com/user-attachments/assets/cdf9273b-e1e1-4ba9-8d7a-648e18bda64c)
+
+
 
 ### Collecting findings in a dedicated index
 
 The scheduled searches writes the attributes pulled in Step 1 and later used to search for matches in Step 2 and Step 3 to provide a trail for each step. 
 Moreover, the findinds on Step 2 and Step 3 are written to allow further processinfg and review via the dashboards.
 
-**Create** an index `misp_hunt_findings` (or any index name of your choice if you adjust the saved searches and dashboards)
+**Create** an index `misp_hunt_findings` (or any index name of your choice if you adjust the saved searches and dashboards).
 
 # Step 1 - Pull attributes from MISP
 
