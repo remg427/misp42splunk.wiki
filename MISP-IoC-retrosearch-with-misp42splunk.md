@@ -1,8 +1,8 @@
-# Introduction
+## Introduction
 
 Hi, in this blog post I am going to share how I have built a framework on Splunk to retrosearch on [MISP](https://www.misp-project.org/) indicators of compromise.
 
-# Overview
+## Overview
 
 The framework will run a series of scheduled searches to pull the IoC from MISP, search for potential indices, sourcetypes and timestamps in the Splunk TSIDX files (optional) and then searches in every tuple (index,sourcetype) to get the details.  
 
@@ -10,17 +10,17 @@ All results are written to a summary index.
 
 ![MISP IoC retrosearch lifecycle](https://github.com/remg427/misp42splunk/blob/master/images/misp42_ioc_retrosearch_lifecycle.png)
 
-# Preparation
+## Preparation
 
-## Apps and TAs from [splunkbase](https://splunkbase.splunk.com/)
+### Apps and TAs from [splunkbase](https://splunkbase.splunk.com/)
 
-### [MISP42]()
+#### [MISP42]()
 
 First you need to install and configure MISP42 as explained here [Quick Start](./Quick-start)
 
-### Other apps & TAs
+#### Other apps & TAs
 
-#### [URL Toolbox](https://splunkbase.splunk.com/app/2734)
+##### [URL Toolbox](https://splunkbase.splunk.com/app/2734)
 
 UTBox is a set of building blocks for Splunk specially created for URL manipulation.
 
@@ -28,11 +28,11 @@ UTBox has been created to be modular, easy to use and easy to deploy in any Splu
 
 One of the core feature of UTBox is to correctly parse URLs and complicated TLDs (Top Level Domain) using the Mozilla Suffix List. Other functions like shannon entropy, counting, suites, meaning ratio, bayesian analysis, etc, are also available.
 
-## Splunk objects 
+### Splunk objects 
 
 The framework uses lookups, macros, a summary index to keep track of findings and some dashboards to review them.
 
-### Lookups
+#### Lookups
 
 **LT_100_HUNT_RETRO_STEP_1_MISP_IOC_to_search.csv**  
 
@@ -63,7 +63,7 @@ and then create a lookup definition **HUNT_LD_201_RETRO_catch_ip** pointing to t
 
 
 
-### Collecting findings in a dedicated index
+#### Collecting findings in a dedicated index
 
 The scheduled searches writes the attributes pulled in Step 1 and later used to search for matches in Step 2 and Step 3 to provide a trail for each step. 
 Moreover, the findinds on Step 2 and Step 3 are written to allow further processinfg and review via the dashboards.
@@ -72,7 +72,8 @@ Moreover, the findinds on Step 2 and Step 3 are written to allow further process
 
 The source strings need to be built in consistent way by step and type of IoCs in order to build dashboards which provides overview and details on the matching IoCs.  
 
-# Step 1 - Pull attributes from MISP
+## MISP IoC retrosearch lifecycle
+### Step 1 - Pull attributes from MISP
 
 The following scheduled search pulls from the specified MISP instance the attributes of MISP events that have been modified **in the last 25h**. Only attributes created in the last 3d are kept.
 
@@ -159,7 +160,7 @@ The following scheduled search pulls from the specified MISP instance the attrib
     by misp_value 
 | outputlookup override_if_empty=true HUNT_LD_100_MISP_IOC_to_retrosearch
 ```
-# Step 2 - Fast retrosearch on TSIDX files
+### Step 2 - Fast retrosearch on TSIDX files
 
 When the logs are huge, it might be interesting to use a `| tstats` search that is going to inspect only the TSIDX files on Splunk (not checking on the raw logs in the buckets. The splunk command [tstats](https://docs.splunk.com/Documentation/SplunkCloud/latest/SearchReference/Tstats) works only with index-time fields including the metadata index, sourcetype, source, host, _time.  
 
@@ -206,13 +207,13 @@ The key point is on this line (see [Behind the Magnifying Glass: How Search Work
 - `TERM(src=1.2.3.4)` or `TERM(ds=1.2.3.4)`
 - `TERM(1.2.3.4:*)` when port is following an IP with : as separator
 
-# Step 3 - Get matching logs
+### Step 3 - Get matching logs
 
-## Step 3.1 - From Step 2 findings, search for matching logs
+#### Step 3.1 - From Step 2 findings, search for matching logs
 
 In this step, we use a template SPL that is going to be called by a schedule search passing the parameters. This is a technique to write only once the complex SPL and use it as a function.
 
-### Step 3 - template
+##### Step 3 - template
 
 **HUNT_301_RETRO_TEMPLATE_hits_on_ip-dst**
 ```
@@ -271,7 +272,7 @@ sourcetype="$alert_sourcetype$"
 | collect testmode=false index=misp_hunt_findings source="HUNT_301_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
 ```
 
-### Step 3 - Use template for a tuple
+##### Step 3 - Use template for a tuple
 
 Now you have to create saved searches that are going to use the template
 
@@ -285,7 +286,7 @@ Now you have to create saved searches that are going to use the template
 ```
 The timerange needs to be defined on this saved search - not on the template itself. Likewise, scheduling is done on this saved search.
 
-## Step 3.2 - Direct search on maching logs for a specific index based on Step 1
+### Step 3.2 - Direct search on maching logs for a specific index based on Step 1
 
 Sometimes the logs are specific enough and interesting like proxy logs. The log format may be also specific and cannot searched well using `tstats` and `TERM()`. An alternative is to build a specific search that will use the IoC from Step 1 to retrieve directly the detailed findings. 
 
@@ -328,12 +329,3 @@ index=proxy AND sourcetype=access earliest=-180d
 | eval _time=now() 
 | collect testmode=false index=misp_hunt_findings source="HUNT_301_TEMPLATE_hits_on_ip-dst_COLLECT_RESULT_IP_DST" ```store results in index```
 ```
-
-
-
-
-
-
-
-
-
